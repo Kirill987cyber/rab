@@ -4,11 +4,20 @@ const cors = require('cors');
 const mysql = require('mysql2/promise');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const path = require('path'); // ДОБАВЛЕНО: для работы с путями
 
 const app = express();
 app.use(cors());
 app.use(express.json());
-app.use(express.static('../'));
+
+// ==========================================
+// ДОБАВЛЕНО: Чтобы сайт открывался по localhost:3000
+app.use(express.static(path.join(__dirname, '..')));
+
+app.get('/', (req, res) => {
+  res.sendFile(path.join(__dirname, '..', 'index.html'));
+});
+// ==========================================
 
 const pool = mysql.createPool({
   host: process.env.DB_HOST,
@@ -79,7 +88,6 @@ app.post('/api/orders', auth, async (req, res) => {
     return res.status(400).json({ error: 'Некорректные данные заказа' });
   }
 
-  // Объединяем повторяющиеся товары: { id -> количество }
   const wanted = new Map();
   for (const item of items) {
     const id = Number(item.id);
@@ -266,6 +274,50 @@ app.delete('/api/products/:id', auth, adminOnly, async (req, res) => {
     if (err.errno === 1451 || err.errno === 1217) {
       return res.status(409).json({ error: 'Товар есть в заказах, удалить нельзя' });
     }
+    console.error(err);
+    res.status(500).json({ error: 'Ошибка сервера' });
+  }
+});
+
+// ---------- Каталог: поиск, фильтр, сортировка, страницы ----------
+app.get('/api/catalog', async (req, res) => {
+  try {
+    const search = (req.query.search || '').trim();
+    const category = parseInt(req.query.category, 10);
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 8));
+    const offset = (page - 1) * limit;
+
+    const sorts = { price_asc: 'p.price ASC', price_desc: 'p.price DESC' };
+    const orderBy = sorts[req.query.sort] || 'p.id ASC';
+
+    const where = [];
+    const params = [];
+    if (search) {
+      where.push('p.title LIKE ?');
+      params.push('%' + search + '%');
+    }
+    if (Number.isInteger(category)) {
+      where.push('p.category_id = ?');
+      params.push(category);
+    }
+    const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
+
+    const [[{ total }]] = await pool.execute(
+      'SELECT COUNT(*) AS total FROM products p ' + whereSql,
+      params
+    );
+    const [items] = await pool.execute(
+      `SELECT p.id, p.title, p.price, p.stock, c.name AS category
+       FROM products p
+       JOIN categories c ON c.id = p.category_id
+       ${whereSql}
+       ORDER BY ${orderBy}
+       LIMIT ${limit} OFFSET ${offset}`,
+      params
+    );
+    res.json({ items, total, page, pages: Math.max(1, Math.ceil(total / limit)) });
+  } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Ошибка сервера' });
   }
